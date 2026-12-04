@@ -1,9 +1,12 @@
 import {getFirestore} from "firebase-admin/firestore";
+import {QueryDocumentSnapshot} from "@google-cloud/firestore";
 import * as functions from "firebase-functions";
 import {initializeApp} from "./common";
-import {deleteOwnedBooks} from "./cleanUpUtils";
+import {deleteBookAndRecords} from "./cleanUpUtils";
 
 initializeApp();
+
+const TWO_YEARS_MILLIS = 63072000000;
 
 /**
  * Clean up inactive users that haven't logged-in within 2 years.
@@ -19,25 +22,87 @@ export const cleanUpInactiveUsers = functions
       try {
         console.log("Clean up inactive users job has started!");
 
-        const twoYearsAgo = Date.now() - 63072000000;
+        const threshold = Date.now() - TWO_YEARS_MILLIS;
         const inactiveUsers = await getFirestore()
             .collection("users")
-            .where("lastActiveOn", "<=", twoYearsAgo)
+            .where("lastActiveOn", "<=", threshold)
             .get();
 
-        const deletePromises = inactiveUsers.docs
+        const results = await Promise.all(inactiveUsers.docs
             // Keep the premium users permanently.
             .filter((doc) => doc.data().premium !== true)
-            .map(async (doc) => {
-              await deleteOwnedBooks(doc.id);
-              return doc.ref.delete();
-            });
+            .map((doc) => cleanUpUser(doc, threshold)));
 
-        await Promise.all(deletePromises);
+        const deletedCount = results.filter((deleted) => deleted).length;
+        const keptCount = results.length - deletedCount;
+        const premiumCount = inactiveUsers.size - results.length;
 
-        console.log("Deleted " + deletePromises.length + " inactive users! " +
-            (inactiveUsers.size - deletePromises.length) + " are premium users.");
+        console.log("Deleted " + deletedCount + " inactive users! " +
+            premiumCount + " are premium users, " +
+            keptCount + " own books shared with active members.");
       } catch (e) {
         console.log(e);
       }
     });
+
+/**
+ * Delete the books owned by the inactive user, except the ones that are
+ * still used by an active member. The user is deleted only when none of
+ * their books are kept, so the kept books are checked again next month.
+ * @param {QueryDocumentSnapshot} user the inactive user.
+ * @param {number} threshold users active at or before this time are inactive.
+ * @return {Promise<boolean>} whether the user was deleted.
+ */
+async function cleanUpUser(
+    user: QueryDocumentSnapshot,
+    threshold: number
+): Promise<boolean> {
+  const ownedBooks = await getFirestore()
+      .collection("books")
+      .where("ownerId", "==", user.id)
+      .get();
+
+  let keptBooks = 0;
+  for (const book of ownedBooks.docs) {
+    if (await hasActiveAuthor(book, threshold)) {
+      keptBooks++;
+      console.log("Kept book " + book.id + " with active members");
+    } else {
+      await deleteBookAndRecords(book);
+    }
+  }
+
+  if (keptBooks > 0) {
+    return false;
+  }
+
+  await user.ref.delete();
+  return true;
+}
+
+/**
+ * Whether any author of the book is still active. An author is inactive when
+ * their user doc is gone, or they were last active at or before the threshold.
+ * An author without lastActiveOn counts as active, because the inactive user
+ * query never matches them either.
+ * @param {QueryDocumentSnapshot} book the book to check.
+ * @param {number} threshold users active at or before this time are inactive.
+ * @return {Promise<boolean>} whether the book has an active author.
+ */
+async function hasActiveAuthor(
+    book: QueryDocumentSnapshot,
+    threshold: number
+): Promise<boolean> {
+  const authorIds: string[] = book.data().authors ?? [];
+  const authors = await Promise.all(authorIds.map((authorId) =>
+    getFirestore().doc("users/" + authorId).get()
+  ));
+
+  return authors.some((author) => {
+    if (!author.exists) {
+      return false;
+    }
+    const lastActiveOn = author.get("lastActiveOn");
+    return lastActiveOn == null || lastActiveOn > threshold;
+  });
+}
