@@ -27,6 +27,7 @@ const purchaseEvent = (overrides: Record<string, unknown> = {}) => ({
     app_user_id: "buyer",
     product_id: "budgetplus.premium.monthly",
     store: "APP_STORE",
+    environment: "PRODUCTION",
     ...overrides,
   },
 });
@@ -121,6 +122,22 @@ it.each([
 
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.send).toHaveBeenCalledWith("Monthly renewal ignored");
+  expect(messaging.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  "INITIAL_PURCHASE",
+  "RENEWAL",
+  "NON_RENEWING_PURCHASE",
+])("ignores sandbox %s events", async (type) => {
+  const res = await request(purchaseEvent({
+    type,
+    product_id: "budgetplus.premium.annual",
+    environment: "SANDBOX",
+  }));
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.send).toHaveBeenCalledWith("Sandbox event ignored");
   expect(messaging.send).not.toHaveBeenCalled();
 });
 

@@ -8,6 +8,7 @@ initializeApp();
  * Handles RevenueCat webhook events for subscription purchases.
  * Processes INITIAL_PURCHASE, RENEWAL, and NON_RENEWING_PURCHASE events
  * and sends FCM notifications to internal recipients.
+ * Events from the sandbox environment are ignored.
  */
 export const revenueCatWebhook = onRequest(async (req, res) => {
   if (req.method !== "POST") {
@@ -24,6 +25,18 @@ export const revenueCatWebhook = onRequest(async (req, res) => {
     }
 
     const eventType: string = event.type;
+    console.log(
+        `Received RevenueCat event: id=${event.id}, type=${eventType}, ` +
+        `environment=${event.environment}`
+    );
+
+    // Skip test purchases, e.g. from TestFlight or the App Store sandbox.
+    if (event.environment === "SANDBOX") {
+      console.log("Ignoring sandbox event");
+      res.status(200).send("Sandbox event ignored");
+      return;
+    }
+
     const supportedEvents = [
       "INITIAL_PURCHASE",
       "RENEWAL",
